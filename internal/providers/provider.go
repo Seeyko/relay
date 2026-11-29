@@ -46,6 +46,17 @@ type PublishRequest struct {
 	// shorter than Parts when the later parts have no media. Read it through MediaOf.
 	PartMedia [][]MediaFile
 	Options   map[string]any
+	// OnSent, when set, is called as soon as the network holds the content and gave it an id, before
+	// the connector waits for the final outcome. Relay saves the id at once, so a publish interrupted
+	// after that point (restart, timeout) is resumed through Resumer instead of being uploaded again.
+	OnSent func(remoteID string)
+}
+
+// Sent calls OnSent when it is set.
+func (r PublishRequest) Sent(remoteID string) {
+	if r.OnSent != nil && remoteID != "" {
+		r.OnSent(remoteID)
+	}
 }
 
 // MediaOf returns the media of part i (0 is the first part).
@@ -160,6 +171,13 @@ type Avatarer interface {
 // partial failure finishes the job.
 type Deleter interface {
 	Delete(ctx context.Context, remoteIDs []string) error
+}
+
+// Resumer is implemented by clients that report an id through PublishRequest.OnSent. Resume finishes
+// a publish that was interrupted after sentID was reported: it asks the network for the outcome and
+// never sends the content again.
+type Resumer interface {
+	Resume(ctx context.Context, req PublishRequest, sentID string) (*PublishResult, error)
 }
 
 // Factory builds a client from decrypted credentials. persist lets a client save refreshed tokens.

@@ -568,3 +568,45 @@ func TestPublishInbox(t *testing.T) {
 		t.Error("unknown posting_mode accepted")
 	}
 }
+
+func TestSentIDAndResume(t *testing.T) {
+	// The publish id is reported as soon as TikTok holds the media, and Resume only polls status/fetch.
+	f := newFake(t)
+	f.on("POST /v2/post/publish/inbox/video/init/", func(w http.ResponseWriter, h hit) {
+		ok(`{"publish_id":"p_vid","upload_url":"`+f.srv.URL+`/upload"}`)(w, h)
+	})
+	f.on("PUT /upload", func(w http.ResponseWriter, h hit) { w.WriteHeader(201) })
+	f.on("POST /v2/post/publish/status/fetch/", ok(`{"status":"SEND_TO_USER_INBOX"}`))
+	c, _ := newClient(t, f, nil)
+	req := videoReq(10, map[string]any{"posting_mode": "inbox"})
+	var sent []string
+	req.OnSent = func(id string) {
+		if len(f.find("PUT /upload")) != 1 || len(f.find("POST /v2/post/publish/status/fetch/")) != 0 {
+			t.Error("OnSent must come after the upload and before waiting for the outcome")
+		}
+		sent = append(sent, id)
+	}
+	if _, err := c.Publish(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent) != 1 || sent[0] != "inbox:p_vid" {
+		t.Fatalf("sent ids %v", sent)
+	}
+
+	res, err := c.Resume(context.Background(), req, "inbox:p_vid")
+	if err != nil || res.RemoteID != "inbox:p_vid" {
+		t.Fatalf("resume inbox %v %+v", err, res)
+	}
+	f.on("POST /v2/post/publish/status/fetch/", ok(`{"status":"PUBLISH_COMPLETE","publicaly_available_post_id":[7311]}`))
+	c.creds["username"] = "creator"
+	res, err = c.Resume(context.Background(), videoReq(10, nil), "publish:p_dir")
+	if err != nil || res.RemoteID != "7311" || res.URL != "https://www.tiktok.com/@creator/video/7311" {
+		t.Fatalf("resume direct %v %+v", err, res)
+	}
+	if len(f.find("POST /v2/post/publish/inbox/video/init/")) != 1 || len(f.find("PUT /upload")) != 1 {
+		t.Error("Resume must not upload")
+	}
+	if _, err := c.Resume(context.Background(), req, "7311"); err == nil {
+		t.Error("unknown sent id accepted")
+	}
+}

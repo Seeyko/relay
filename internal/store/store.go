@@ -684,13 +684,22 @@ func (s *Store) ClaimDue(ctx context.Context, now time.Time, max int) ([]*Post, 
 	return out, nil
 }
 
-// RecoverStuck puts posts left in "publishing" (crash mid-publish) back to scheduled.
-func (s *Store) RecoverStuck(ctx context.Context, olderThan time.Time) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `UPDATE posts SET status=? WHERE status=? AND updated_at < ?`, StatusScheduled, StatusPublishing, olderThan.UTC())
+// StuckPublishing returns the posts left in "publishing" since before olderThan.
+func (s *Store) StuckPublishing(ctx context.Context, olderThan time.Time) ([]*Post, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+postCols+` FROM posts WHERE status=? AND updated_at < ? ORDER BY updated_at`, StatusPublishing, olderThan.UTC())
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	return res.RowsAffected()
+	defer rows.Close()
+	var out []*Post
+	for rows.Next() {
+		p, err := scanPost(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
 }
 
 // ---------- Media ----------

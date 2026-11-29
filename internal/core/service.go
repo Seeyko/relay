@@ -547,14 +547,25 @@ func (s *Service) mediaFiles(ctx context.Context, ids []string) ([]providers.Med
 
 var backoff = []time.Duration{time.Minute, 5 * time.Minute, 15 * time.Minute, time.Hour}
 
-// Publish sends a post already marked "publishing" and records the outcome.
+// Interrupted is the error of a post whose publish stopped before Relay could save the outcome.
+const Interrupted = "interrupted during publish (Relay stopped, restarted or timed out before the outcome was saved): " +
+	"it may have been delivered, check the network before retrying"
+
+// sentPending reports whether the network already holds the content of p (its id came through
+// PublishRequest.OnSent) without Relay knowing the outcome: a retry must resume it, not send it again.
+func sentPending(p *store.Post) bool { return p.RemoteID != "" && len(p.RemoteIDs) == 0 }
+
+// Publish sends a post already marked "publishing" and records the outcome. The outcome is saved even
+// when ctx is cancelled (Relay stopping, timeout), so a post never stays "publishing".
 func (s *Service) Publish(ctx context.Context, p *store.Post) {
 	err := s.publish(ctx, p)
+	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
 	now := s.now()
 	if err == nil {
 		p.Status, p.Error, p.PublishedAt = store.StatusPublished, "", &now
 		p.Attempts++
-		if uerr := s.Store.UpdatePost(ctx, p); uerr != nil {
+		if uerr := s.Store.UpdatePost(save, p); uerr != nil {
 			s.Log.Error("save published post", "post", p.ID, "err", uerr)
 		}
 		s.Log.Info("published", "post", p.ID, "url", p.RemoteURL)
@@ -569,7 +580,12 @@ func (s *Service) Publish(ctx context.Context, p *store.Post) {
 	}
 	// A partially published thread must not be re-sent from scratch.
 	partial := len(p.RemoteIDs) > 0
-	if providers.Retryable(err) && p.Attempts < max && !partial {
+	interrupted := ctx.Err() != nil
+	if interrupted && !sentPending(p) {
+		// Nothing tells whether the network got it: retrying could post it twice.
+		p.Error = Interrupted + " (" + err.Error() + ")"
+	}
+	if providers.Retryable(err) && p.Attempts < max && !partial && (!interrupted || sentPending(p)) {
 		d := backoff[min(p.Attempts-1, len(backoff)-1)]
 		next := now.Add(d)
 		p.Status, p.NextAttemptAt = store.StatusScheduled, &next
@@ -579,9 +595,39 @@ func (s *Service) Publish(ctx context.Context, p *store.Post) {
 		s.Log.Error("publish failed", "post", p.ID, "err", err)
 		s.emit("post.failed", p)
 	}
-	if uerr := s.Store.UpdatePost(ctx, p); uerr != nil {
+	if uerr := s.Store.UpdatePost(save, p); uerr != nil {
 		s.Log.Error("save failed post", "post", p.ID, "err", uerr)
 	}
+}
+
+// SweepStuck settles posts left in "publishing" since before olderThan (Relay stopped mid-publish
+// and could not save the outcome). A post whose network id was saved goes back to the queue: the retry
+// asks the network for the outcome and never uploads again. Any other post is marked failed with
+// Interrupted, because it may have been delivered.
+func (s *Service) SweepStuck(ctx context.Context, olderThan time.Time) (int, error) {
+	posts, err := s.Store.StuckPublishing(ctx, olderThan)
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, p := range posts {
+		if sentPending(p) {
+			p.Status, p.NextAttemptAt = store.StatusScheduled, nil // due right away
+			p.Error = "interrupted during publish after the network received it (" + p.RemoteID + "): Relay checks its status, without uploading again"
+			s.Log.Warn("resuming post stuck in publishing", "post", p.ID, "remote_id", p.RemoteID)
+		} else {
+			p.Status, p.Error = store.StatusFailed, Interrupted
+			s.Log.Error("post stuck in publishing marked failed", "post", p.ID)
+		}
+		if err := s.Store.UpdatePost(ctx, p); err != nil {
+			return n, err
+		}
+		if p.Status == store.StatusFailed {
+			s.emit("post.failed", p)
+		}
+		n++
+	}
+	return n, nil
 }
 
 func (s *Service) publish(ctx context.Context, p *store.Post) error {
@@ -605,6 +651,28 @@ func (s *Service) publish(ctx context.Context, p *store.Post) error {
 	if f, ferr := providers.Get(acc.Provider); ferr == nil && !f.MediaPerPart {
 		if n := req.LaterMedia(); n > 0 {
 			return providers.Invalid(fmt.Sprintf("%s: part %d has media, but only the first part can carry media on this network", acc.Provider, n))
+		}
+	}
+	// The network already holds this post (its id was saved before an interruption): ask for the outcome,
+	// never upload it again.
+	if sentPending(p) {
+		r, ok := cl.(providers.Resumer)
+		if !ok {
+			return providers.Invalid(fmt.Sprintf("%s already received this post (%s): check it on the network", acc.Provider, p.RemoteID))
+		}
+		res, err := r.Resume(ctx, req, p.RemoteID)
+		if res != nil {
+			p.RemoteID, p.RemoteIDs, p.RemoteURL = res.RemoteID, res.RemoteIDs, res.URL
+		}
+		return err
+	}
+	// Save the network id as soon as the connector has one, so an interruption cannot lead to a re-upload.
+	req.OnSent = func(id string) {
+		p.RemoteID = id
+		save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		if err := s.Store.UpdatePost(save, p); err != nil {
+			s.Log.Error("save sent id", "post", p.ID, "err", err)
 		}
 	}
 	// Resume a thread that stopped half-way: publish only the missing parts, chained to the last one sent.

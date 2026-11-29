@@ -7,7 +7,7 @@ about 11 MB of RAM at idle. A lightweight, self-hosted alternative to tools like
 - **Organizations**: one instance for several brands or apps, each with as many accounts per network as needed
   (three TikTok accounts for one app, one for another...). Members see only their organizations
 - Schedule posts and threads on several accounts at once, with images and videos
-- Publish on time (built-in scheduler, automatic retries on temporary errors)
+- Publish on time (built-in scheduler, automatic retries on temporary errors; a publish interrupted by a restart is resumed from the network status when the network id was saved, otherwise marked `failed` instead of being sent twice)
 - **Analytics agents can act on**: metric snapshots over time (growth curves at 1h / 24h / 7d), follower growth,
   normalized metrics across networks (views, likes, comments, shares, saves, engagement rate), comparisons with
   the previous period or the previous year, breakdowns by network, hour, weekday, format or hashtag (or two of them,

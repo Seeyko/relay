@@ -470,6 +470,13 @@ func (c *Client) Publish(ctx context.Context, req providers.PublishRequest) (*pr
 	if err != nil {
 		return nil, err
 	}
+	// TikTok now holds the content: from here a new upload would be a second post.
+	req.Sent("publish:" + publishID)
+	return c.finishDirect(ctx, publishID, photo)
+}
+
+// finishDirect waits for a direct post to be published and builds its result.
+func (c *Client) finishDirect(ctx context.Context, publishID string, photo bool) (*providers.PublishResult, error) {
 	id, err := c.waitPublished(ctx, publishID)
 	if err != nil {
 		return nil, err
@@ -488,6 +495,27 @@ func (c *Client) Publish(ctx context.Context, req providers.PublishRequest) (*pr
 	return res, nil
 }
 
+// finishInbox waits until TikTok has delivered the media to the creator's inbox.
+func (c *Client) finishInbox(ctx context.Context, publishID string) (*providers.PublishResult, error) {
+	if _, err := c.waitPublished(ctx, publishID); err != nil {
+		return nil, err
+	}
+	id := "inbox:" + publishID
+	return &providers.PublishResult{RemoteID: id, RemoteIDs: []string{id}}, nil
+}
+
+// Resume finishes a publish interrupted after its publish id was saved ("publish:<id>" or
+// "inbox:<id>"): it polls status/fetch and never uploads the media again.
+func (c *Client) Resume(ctx context.Context, req providers.PublishRequest, sentID string) (*providers.PublishResult, error) {
+	if id, ok := strings.CutPrefix(sentID, "inbox:"); ok && id != "" {
+		return c.finishInbox(ctx, id)
+	}
+	if id, ok := strings.CutPrefix(sentID, "publish:"); ok && id != "" {
+		return c.finishDirect(ctx, id, isPhoto(req))
+	}
+	return nil, providers.Invalid("tiktok: cannot resume unknown sent id " + sentID)
+}
+
 func (c *Client) publishInbox(ctx context.Context, req providers.PublishRequest, photo bool) (*providers.PublishResult, error) {
 	text := strings.Join(req.Parts, "\n\n")
 	var publishID string
@@ -501,11 +529,9 @@ func (c *Client) publishInbox(ctx context.Context, req providers.PublishRequest,
 	if err != nil {
 		return nil, err
 	}
-	if _, err := c.waitPublished(ctx, publishID); err != nil {
-		return nil, err
-	}
-	id := "inbox:" + publishID
-	return &providers.PublishResult{RemoteID: id, RemoteIDs: []string{id}}, nil
+	// The media is on its way to the creator's inbox: from here a new upload would be a duplicate.
+	req.Sent("inbox:" + publishID)
+	return c.finishInbox(ctx, publishID)
 }
 
 // chunkPlan follows the Media Transfer Guide: total_chunk_count = floor(video_size / chunk_size),

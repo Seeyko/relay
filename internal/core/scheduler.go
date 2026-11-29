@@ -10,6 +10,9 @@ type Scheduler struct {
 	Tick          time.Duration // how often due posts are checked
 	CollectEvery  time.Duration // how often metrics/comments are refreshed (0 = never)
 	CollectWindow time.Duration // how far back posts are tracked
+	// StuckAfter is how long a post may stay "publishing" before Service.SweepStuck settles it
+	// (default 30 min: longer than the 10 min a scheduled publish may take).
+	StuckAfter time.Duration
 }
 
 // Run blocks until ctx is cancelled.
@@ -19,10 +22,6 @@ func (sc *Scheduler) Run(ctx context.Context) {
 	}
 	if sc.CollectWindow <= 0 {
 		sc.CollectWindow = 30 * 24 * time.Hour
-	}
-	// Posts stuck in "publishing" after a crash go back to the queue.
-	if n, err := sc.Svc.Store.RecoverStuck(ctx, sc.Svc.now().Add(-10*time.Minute)); err == nil && n > 0 {
-		sc.Svc.Log.Warn("recovered posts stuck in publishing", "count", n)
 	}
 	tick := time.NewTicker(sc.Tick)
 	defer tick.Stop()
@@ -45,8 +44,17 @@ func (sc *Scheduler) Run(ctx context.Context) {
 	}
 }
 
-// RunDue publishes every post whose time has come.
+// RunDue settles posts stuck in "publishing", then publishes every post whose time has come.
 func (sc *Scheduler) RunDue(ctx context.Context) {
+	stuck := sc.StuckAfter
+	if stuck <= 0 {
+		stuck = 30 * time.Minute
+	}
+	if n, err := sc.Svc.SweepStuck(ctx, sc.Svc.now().Add(-stuck)); err != nil {
+		sc.Svc.Log.Error("sweep posts stuck in publishing", "err", err)
+	} else if n > 0 {
+		sc.Svc.Log.Warn("settled posts stuck in publishing", "count", n)
+	}
 	posts, err := sc.Svc.Store.ClaimDue(ctx, sc.Svc.now(), 20)
 	if err != nil {
 		sc.Svc.Log.Error("claim due posts", "err", err)
