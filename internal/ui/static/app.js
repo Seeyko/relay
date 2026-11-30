@@ -25,7 +25,9 @@ const T = FR
       accounts: "Comptes", reconnect: "Reconnecter", synced: "Synchro", syncFailed: "Échec de synchro", neverSynced: "Jamais synchronisé", connectNet: "Connecter un réseau", noAccounts: "Aucun compte",
       redirects: "URI de redirection", noNetworks: "Aucune connexion réseau configurée",
       allOrgs: "Toutes les organisations", orgs: "Organisations", newOrg: "Nouvelle organisation", rename: "Renommer",
-      connectIn: "Dans l'organisation" }
+      connectIn: "Dans l'organisation", copy: "Copier", copied: "Copié", copyAll: "Tout", copyTitle: "À copier",
+      hashtags: "Hashtags", tags: "Tags", body: "Texte", copyFail: "Copie impossible",
+      tiktokInbox: "TikTok ne reçoit pas la légende d'une vidéo envoyée dans la boîte de réception : copie-la et colle-la dans l'app." }
   : { signIn: "Sign in", addKey: "Add a key", token: "API token", create: "Create", week: "Week", day: "Day",
       empty: "Nothing planned", cancelled: "Cancelled.", failed: "Failed", unsupported: "This browser doesn't support passkeys.",
       added: "Key added.", dup: "This key already exists.", open: "Open",
@@ -45,7 +47,9 @@ const T = FR
       accounts: "Accounts", reconnect: "Reconnect", synced: "Synced", syncFailed: "Sync failed", neverSynced: "Never synced", connectNet: "Connect a network", noAccounts: "No accounts",
       redirects: "Redirect URIs", noNetworks: "No network sign-in configured",
       allOrgs: "All organizations", orgs: "Organizations", newOrg: "New organization", rename: "Rename",
-      connectIn: "In organization" };
+      connectIn: "In organization", copy: "Copy", copied: "Copied", copyAll: "All", copyTitle: "To copy",
+      hashtags: "Hashtags", tags: "Tags", body: "Text", copyFail: "Could not copy",
+      tiktokInbox: "TikTok does not receive the caption of a video sent to the inbox: copy it and paste it in the app." };
 const NET_NAMES = { x: "X", instagram: "Instagram", facebook: "Facebook", threads: "Threads", "linkedin-page": "LinkedIn",
   youtube: "YouTube", tiktok: "TikTok", website: "Website" };
 
@@ -60,6 +64,8 @@ const ICONS = {
   threads: "M12 2a10 10 0 1 0 6.3 17.8l-1.3-1.6A8 8 0 1 1 20 12v1.2c0 1.2-.8 2-1.8 2s-1.7-.8-1.7-2V8h-2v.9A4.5 4.5 0 1 0 15 15.4a3.6 3.6 0 0 0 3.2 1.8c2.2 0 3.8-1.7 3.8-4V12A10 10 0 0 0 12 2zm0 12.5a2.5 2.5 0 1 1 0-5 2.5 2.5 0 0 1 0 5z",
   website: "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm6.9 9h-3a15 15 0 0 0-1.3-5.6A8 8 0 0 1 18.9 11zM12 4c.9 1.2 1.8 3.6 1.9 7h-3.8c.1-3.4 1-5.8 1.9-7zM9.4 5.4A15 15 0 0 0 8.1 11h-3a8 8 0 0 1 4.3-5.6zM5.1 13h3a15 15 0 0 0 1.3 5.6A8 8 0 0 1 5.1 13zM12 20c-.9-1.2-1.8-3.6-1.9-7h3.8c-.1 3.4-1 5.8-1.9 7zm2.6-1.4a15 15 0 0 0 1.3-5.6h3a8 8 0 0 1-4.3 5.6z",
 };
+const COPY_ICON = "M9 9h10a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H9a1 1 0 0 1-1-1V10a1 1 0 0 1 1-1zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1";
+const CHECK_ICON = "M5 12.5l4.5 4.5L19 7.5";
 const KEY_ICON = "M15 7a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM12 10v11m0-4h3m-3-3h2";
 const EXT_ICON = "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5";
 const CLOSE_ICON = "M6 6l12 12M18 6L6 18";
@@ -657,10 +663,91 @@ function renderAccount(pp, tz) {
     box.append(ul);
   }
   if (p.error) box.append(el("p", "pv-err", p.error));
-  if (drawn) { box.append(drawn); return box; }
-  const sr = statsRow(pp.stats);
-  if (sr) box.append(sr);
-  box.append(mock(pp, live));
+  if (drawn) box.append(drawn);
+  else {
+    const sr = statsRow(pp.stats);
+    if (sr) box.append(sr);
+    box.append(mock(pp, live));
+  }
+  const cp = copyPanel(pp);
+  if (cp) box.append(cp);
+  return box;
+}
+
+// ---------- copy ----------
+// Every text of the post, ready to paste by hand: the network may not receive it (TikTok inbox videos) or
+// the post is made in the app.
+
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch { /* not a secure context, or denied */ }
+  const ta = el("textarea");
+  ta.value = text; ta.setAttribute("readonly", ""); ta.style.position = "fixed"; ta.style.opacity = "0";
+  (document.querySelector("dialog[open]") || document.body).append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { /* old browser */ }
+  ta.remove();
+  return ok;
+}
+
+function copyBtn(text) {
+  const b = el("button", "cp-btn");
+  b.type = "button";
+  const idle = () => { b.replaceChildren(svg(COPY_ICON), el("span", "", T.copy)); b.classList.remove("done", "fail"); };
+  idle();
+  let timer;
+  b.addEventListener("click", async () => {
+    const ok = await copyText(text);
+    clearTimeout(timer);
+    b.classList.toggle("done", ok); b.classList.toggle("fail", !ok);
+    b.replaceChildren(svg(ok ? CHECK_ICON : WARN_ICON), el("span", "", ok ? T.copied : T.copyFail));
+    timer = setTimeout(idle, 1600);
+  });
+  return b;
+}
+
+const HASHTAG = /#[\p{L}\p{N}_]+/gu;
+
+function hashtags(texts) {
+  const seen = new Set(), out = [];
+  texts.forEach((t) => (t.match(HASHTAG) || []).forEach((h) => { const k = h.toLowerCase(); if (!seen.has(k)) { seen.add(k); out.push(h); } }));
+  return out;
+}
+
+// tiktokInboxVideo: TikTok's inbox upload of a video takes the file only, so the caption never reaches TikTok.
+function tiktokInboxVideo(pp) {
+  const o = pp.post.options || {};
+  return pp.account && pp.account.provider === "tiktok" && o.posting_mode === "inbox" && String(o.media_type || "").toUpperCase() !== "PHOTO";
+}
+
+function copyPanel(pp) {
+  const rows = [];
+  const label = (l) => T[l] || l;
+  if (pp.title && pp.title.text.trim()) rows.push([T.title, pp.title.text]);
+  const texts = pp.texts.filter((t) => t.text.trim());
+  texts.forEach((t, i) => {
+    const n = texts.length > 1 && texts.filter((x) => x.label === t.label).length > 1 ? ` ${texts.slice(0, i + 1).filter((x) => x.label === t.label).length}` : "";
+    rows.push([label(t.label) + n, t.text]);
+  });
+  const tags = hashtags(texts.map((t) => t.text));
+  if (tags.length) rows.push([T.hashtags, tags.join(" ")]);
+  const yt = (pp.post.options || {}).tags;
+  if (Array.isArray(yt) && yt.length) rows.push([T.tags, yt.join(", ")]);
+  if (!rows.length) return null;
+  if (texts.length > 1 || (pp.title && texts.length)) {
+    rows.push([T.copyAll, [pp.title && pp.title.text, ...texts.map((t) => t.text)].filter(Boolean).join("\n\n")]);
+  }
+
+  const box = el("section", "pv-copy");
+  box.append(el("h3", "", T.copyTitle));
+  if (tiktokInboxVideo(pp)) box.append(el("p", "cp-note", T.tiktokInbox));
+  rows.forEach(([name, text]) => {
+    const row = el("div", "cp-row");
+    const info = el("div", "cp-info");
+    info.append(el("b", "", name), el("span", "", text));
+    row.append(info, copyBtn(text));
+    box.append(row);
+  });
   return box;
 }
 
